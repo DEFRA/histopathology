@@ -373,6 +373,47 @@ public class BlockDetailsModelTests
     }
 
     [Fact]
+    public async Task TestOptions_SubmissionChoseOther_OffersOtherForAntibodiesAndStains()
+    {
+        SetupExistingBlock();
+        _lookups.Setup(l => l.GetLookupDataAsync(It.IsAny<int>(), It.IsAny<bool>(), It.IsAny<CancellationToken>())).ReturnsAsync((IReadOnlyList<LookupItem>)[
+            new LookupItem { Code = "AB01", Name = "Antibody 1" },
+        ]);
+        _batches.Setup(b => b.GetBatchTestSelectionsAsync(5, It.IsAny<CancellationToken>())).ReturnsAsync(new Histo.Submissions.Models.BatchTestSelections
+        {
+            Histology = [new BatchTestSelectionRow { ID = 1, BatchID = 5, Code = HistologyCode.IhcOther }],
+            Antibodies = [new BatchTestSelectionRow { ID = 2, BatchID = 5, Code = "Other" }],
+            Stains = [new BatchTestSelectionRow { ID = 3, BatchID = 5, Code = "Other" }],
+        });
+        var sut = CreateSut(animalId: 2, blockId: 319181);
+
+        await sut.OnGetAsync();
+
+        Assert.Equal(["Other"], sut.AntibodyOptions.Select(o => o.Code));
+        Assert.Equal(["Other"], sut.StainOptions.Select(o => o.Code));
+    }
+
+    [Fact]
+    public async Task TestOptions_SubmissionDidNotChooseOther_DoesNotOfferIt()
+    {
+        SetupExistingBlock();
+        _lookups.Setup(l => l.GetLookupDataAsync(It.IsAny<int>(), It.IsAny<bool>(), It.IsAny<CancellationToken>())).ReturnsAsync((IReadOnlyList<LookupItem>)[
+            new LookupItem { Code = "AB01", Name = "Antibody 1" },
+        ]);
+        _batches.Setup(b => b.GetBatchTestSelectionsAsync(5, It.IsAny<CancellationToken>())).ReturnsAsync(new Histo.Submissions.Models.BatchTestSelections
+        {
+            Histology = [new BatchTestSelectionRow { ID = 1, BatchID = 5, Code = HistologyCode.IhcOther }],
+            Antibodies = [new BatchTestSelectionRow { ID = 2, BatchID = 5, Code = "AB01" }],
+        });
+        var sut = CreateSut(animalId: 2, blockId: 319181);
+
+        await sut.OnGetAsync();
+
+        Assert.Equal(["AB01"], sut.AntibodyOptions.Select(o => o.Code));
+        Assert.Empty(sut.StainOptions);
+    }
+
+    [Fact]
     public async Task OnGetAsync_AddMode_PersistsBatchDefaultsForTheNewBlock()
     {
         _session.Setup(s => s.UserArea).Returns("Neuropath");
@@ -484,6 +525,168 @@ public class BlockDetailsModelTests
             It.Is<Tissue>(t => t.ID == 11 && t.TissueCode == "BRN" && t.NoPieces == 3 && t.Comment == "keep me"),
             7, It.IsAny<CancellationToken>()), Times.Once);
         _batches.Verify(b => b.RefreshAllTissuesAssignedAsync(5, 7, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task UpdateTissue_KeepsTheTypedBlockRefAcrossTheRedirect()
+    {
+        SetupExistingBlock();
+        _submissions.Setup(s => s.GetTissuesByBlockAsync(5, 319181, It.IsAny<CancellationToken>())).ReturnsAsync((IReadOnlyList<Tissue>)[
+            new Tissue { ID = 11, OwnerID = 319181, Owner = TissueOwner.Block, TissueCode = "AGAR", NoPieces = 1 },
+        ]);
+        var sut = CreateSut(animalId: 2, blockId: 319181);
+        sut.BlockFieldsPosted = true;
+        sut.NewBlockRef = "09";
+        sut.NewNumberOfBlocks = 2;
+        sut.TissueId = 11;
+        sut.EditTissueCode = "BRN";
+        sut.EditNoPieces = 2;
+
+        await sut.OnPostUpdateTissueAsync();
+
+        var next = CreateSut(animalId: 2, blockId: 319181);
+        next.TempData = sut.TempData;
+        await next.OnGetAsync();
+
+        Assert.Equal("09", next.NewBlockRef);
+        Assert.Equal(2, next.NewNumberOfBlocks);
+    }
+
+    [Fact]
+    public async Task EditTissue_OpensTheEditorKeepingTheTypedBlockRef()
+    {
+        SetupExistingBlock();
+        var sut = CreateSut(animalId: 2, blockId: 319181);
+        sut.BlockFieldsPosted = true;
+        sut.NewBlockRef = "09";
+        sut.EditTissueId = 11;
+
+        var result = Assert.IsType<Microsoft.AspNetCore.Mvc.RedirectToPageResult>(sut.OnPostReload());
+        Assert.Equal(11, result.RouteValues!["editTissueId"]);
+        _submissions.Verify(s => s.UpdateTissueAsync(It.IsAny<Tissue>(), It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never);
+
+        var next = CreateSut(animalId: 2, blockId: 319181);
+        next.TempData = sut.TempData;
+        await next.OnGetAsync();
+
+        Assert.Equal("09", next.NewBlockRef);
+    }
+
+    [Fact]
+    public async Task Reload_SwitchingTheTissueList_KeepsTheTypedBlockRef()
+    {
+        SetupExistingBlock();
+        var sut = CreateSut(animalId: 2, blockId: 319181);
+        sut.BlockFieldsPosted = true;
+        sut.NewBlockRef = "09";
+        sut.UseWholeTissueList = true;
+
+        var result = Assert.IsType<Microsoft.AspNetCore.Mvc.RedirectToPageResult>(sut.OnPostReload());
+        Assert.True(result.RouteValues!["useWholeTissueList"] is true);
+
+        var next = CreateSut(animalId: 2, blockId: 319181);
+        next.TempData = sut.TempData;
+        await next.OnGetAsync();
+
+        Assert.Equal("09", next.NewBlockRef);
+    }
+
+    [Fact]
+    public async Task UpdateTissue_TissueNoLongerExists_StillKeepsTheTypedBlockRef()
+    {
+        SetupExistingBlock();
+        var sut = CreateSut(animalId: 2, blockId: 319181);
+        sut.BlockFieldsPosted = true;
+        sut.NewBlockRef = "09";
+        sut.TissueId = 11;
+        sut.EditTissueCode = "BRN";
+
+        await sut.OnPostUpdateTissueAsync();
+
+        var next = CreateSut(animalId: 2, blockId: 319181);
+        next.TempData = sut.TempData;
+        await next.OnGetAsync();
+
+        Assert.Equal("09", next.NewBlockRef);
+        _submissions.Verify(s => s.UpdateTissueAsync(It.IsAny<Tissue>(), It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task OnPostDoneAsync_EmptyBlockRef_ShowsAnErrorAndKeepsThePostedFields()
+    {
+        SetupExistingBlock();
+        var sut = CreateSut(animalId: 2, blockId: 319181);
+        sut.NewBlockRef = "";
+        sut.NewCustomerRef = "CUST";
+        sut.SelectedHistologyCodes = [HistologyCode.HAndE];
+
+        var result = await sut.OnPostDoneAsync();
+
+        Assert.IsType<Microsoft.AspNetCore.Mvc.RazorPages.PageResult>(result);
+        Assert.Equal("Enter a block reference.", sut.ErrorMessage);
+        Assert.Equal("", sut.NewBlockRef);
+        Assert.Equal("CUST", sut.NewCustomerRef);
+        _blocks.Verify(b => b.UpdateBlockAsync(It.IsAny<Block>(), It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Theory]
+    [InlineData("5", 1, "Enter a block reference of 2 digits (01 to 99) or 3 digits (100 to 999).")]
+    [InlineData("00", 1, "Enter a block reference of 2 digits (01 to 99) or 3 digits (100 to 999).")]
+    [InlineData("012", 1, "Enter a block reference of 2 digits (01 to 99) or 3 digits (100 to 999).")]
+    [InlineData("ab", 1, "Enter a block reference of 2 digits (01 to 99) or 3 digits (100 to 999).")]
+    [InlineData("998", 3, "Adding the required blocks will take the Block Ref above 999. Any sample is only allowed a maximum of 999 blocks.")]
+    public async Task OnPostDoneAsync_InvalidBlockRef_ShowsTheLegacyErrorAndSavesNothing(string blockRef, int count, string expected)
+    {
+        SetupExistingBlock();
+        _submissions.Setup(s => s.GetTissuesByBlockAsync(5, 319181, It.IsAny<CancellationToken>())).ReturnsAsync((IReadOnlyList<Tissue>)[
+            new Tissue { ID = 11, OwnerID = 319181, Owner = TissueOwner.Block, TissueCode = "AGAR", NoPieces = 1 },
+        ]);
+        var sut = CreateSut(animalId: 2, blockId: 319181);
+        sut.NewBlockRef = blockRef;
+        sut.NewNumberOfBlocks = count;
+        sut.SelectedHistologyCodes = [HistologyCode.HAndE];
+
+        var result = await sut.OnPostDoneAsync();
+
+        Assert.IsType<Microsoft.AspNetCore.Mvc.RazorPages.PageResult>(result);
+        Assert.Equal(expected, sut.ErrorMessage);
+        Assert.Equal(blockRef, sut.NewBlockRef);
+        _blocks.Verify(b => b.UpdateBlockAsync(It.IsAny<Block>(), It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task OnPostDoneAsync_BlockRef997WithThreeBlocks_IsWithinTheLimit()
+    {
+        SetupExistingBlock();
+        _submissions.Setup(s => s.GetTissuesByBlockAsync(5, 319181, It.IsAny<CancellationToken>())).ReturnsAsync((IReadOnlyList<Tissue>)[
+            new Tissue { ID = 11, OwnerID = 319181, Owner = TissueOwner.Block, TissueCode = "AGAR", NoPieces = 1 },
+        ]);
+        var sut = CreateSut(animalId: 2, blockId: 319181);
+        sut.NewBlockRef = "997";
+        sut.NewNumberOfBlocks = 3;
+        sut.SelectedHistologyCodes = [HistologyCode.HAndE];
+
+        await sut.OnPostDoneAsync();
+
+        Assert.Null(sut.ErrorMessage);
+        _blocks.Verify(b => b.UpdateBlockAsync(It.Is<Block>(x => x.BlockRef == "997"), It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task OnPostNextBlockAsync_EmptyBlockRef_ShowsAnErrorAndKeepsThePostedFields()
+    {
+        SetupExistingBlock();
+        var sut = CreateSut(animalId: 2, blockId: 319181);
+        sut.NewBlockRef = " ";
+        sut.NewComment = "typed";
+        sut.SelectedHistologyCodes = [HistologyCode.HAndE];
+
+        var result = await sut.OnPostNextBlockAsync();
+
+        Assert.IsType<Microsoft.AspNetCore.Mvc.RazorPages.PageResult>(result);
+        Assert.Equal("Enter a block reference.", sut.ErrorMessage);
+        Assert.Equal("typed", sut.NewComment);
+        _blocks.Verify(b => b.UpdateBlockAsync(It.IsAny<Block>(), It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
@@ -608,6 +811,7 @@ public class BlockDetailsModelTests
         // Regression: clicking "Add block" auto-provisions a real DB row on first load (see
         // OnGetAsync's Add-mode branch) — Back must discard it if the user leaves without doing
         // anything, matching legacy btnCancel_Click, instead of leaving an empty orphan block.
+        BlockInBatch(319181);
         _submissions.Setup(s => s.GetTissuesByBlockAsync(5, 319181, It.IsAny<CancellationToken>())).ReturnsAsync((IReadOnlyList<Tissue>)[]);
         _blocks.Setup(b => b.DeleteBlockAsync(319181, 7, It.IsAny<CancellationToken>())).ReturnsAsync(true);
         var sut = CreateSut(animalId: 2, blockId: 319181);
@@ -627,6 +831,7 @@ public class BlockDetailsModelTests
         // immediately and independently — Cancel must still be able to fully discard a never-"Done"
         // block even when tissues were already added, instead of silently no-oping on the FK-guarded
         // block delete and leaving an incomplete block + its tissues behind.
+        BlockInBatch(319181);
         _submissions.Setup(s => s.GetTissuesByBlockAsync(5, 319181, It.IsAny<CancellationToken>())).ReturnsAsync((IReadOnlyList<Tissue>)[
             new Tissue { ID = 1, OwnerID = 319181, Owner = TissueOwner.Block, TissueCode = "AGAR" },
             new Tissue { ID = 2, OwnerID = 319181, Owner = TissueOwner.Block, TissueCode = "OTHER" },
@@ -648,6 +853,7 @@ public class BlockDetailsModelTests
     {
         // Regression: BlockTestService.SaveTestSelectionsAsync re-throws on failure (unlike the
         // other cleanup calls here) — Cancel must still complete and redirect, not surface a 500.
+        BlockInBatch(319181);
         _submissions.Setup(s => s.GetTissuesByBlockAsync(5, 319181, It.IsAny<CancellationToken>())).ReturnsAsync((IReadOnlyList<Tissue>)[]);
         _blockTests.Setup(t => t.SaveTestSelectionsAsync(5, 319181, It.IsAny<IReadOnlyList<string>>(), It.IsAny<IReadOnlyList<string>>(),
             It.IsAny<IReadOnlyList<string>>(), 7, It.IsAny<CancellationToken>())).ThrowsAsync(new InvalidOperationException("boom"));
@@ -661,6 +867,25 @@ public class BlockDetailsModelTests
         var redirect = Assert.IsType<Microsoft.AspNetCore.Mvc.RedirectToPageResult>(result);
         Assert.Equal("/Submissions/SubmissionDetailsBlock", redirect.PageName);
     }
+
+    [Fact]
+    public async Task OnPostCancelAsync_BlockFromAnotherBatch_IsNotDeleted()
+    {
+        BlockInBatch(111);
+        var sut = CreateSut(animalId: 2, blockId: 319181);
+        sut.IsAddFlow = true;
+
+        var result = await sut.OnPostCancelAsync();
+
+        _blocks.Verify(b => b.DeleteBlockAsync(It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never);
+        _submissions.Verify(s => s.DeleteTissueAsync(It.IsAny<int>(), It.IsAny<TissueOwner>(), It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never);
+        Assert.IsType<Microsoft.AspNetCore.Mvc.RedirectToPageResult>(result);
+    }
+
+    private void BlockInBatch(int blockId) =>
+        _blocks.Setup(b => b.GetByBatchAsync(5, It.IsAny<CancellationToken>())).ReturnsAsync((IReadOnlyList<Block>)[
+            new Block { ID = blockId, BatchID = 5, AnimalID = 2, BlockRef = "01" },
+        ]);
 
     [Fact]
     public async Task OnPostCancelAsync_EditingEstablishedBlock_DoesNotDeleteIt()
